@@ -590,8 +590,22 @@ fn cardinality_of(unique_count: usize) -> Cardinality {
 /// copy of `vals`.
 fn numeric_stats(vals: &[f64], sorted: &[f64]) -> NumericStats {
     let n = vals.len() as f64;
-    let mean = vals.iter().sum::<f64>() / n;
-    let variance = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+    // Equal endpoints in sorted order mean every value is identical. Rounding
+    // in `sum() / n` leaves a mean slightly off the common value for some
+    // constants (three copies of `0.1` average to `0.10000000000000002`), and
+    // the resulting non-zero deviations would fake a spread and a skew of
+    // `-1`. Take the value itself and skip the moments instead (#497).
+    let constant = sorted[0] == sorted[sorted.len() - 1];
+    let mean = if constant {
+        sorted[0]
+    } else {
+        vals.iter().sum::<f64>() / n
+    };
+    let variance = if constant {
+        0.0
+    } else {
+        vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n
+    };
     let std = variance.sqrt();
 
     // The standardized moments divide by a power of the standard deviation, so
@@ -1306,6 +1320,21 @@ mod tests {
         assert_relative_eq!(s.std, 0.0);
         assert!(s.skew.is_nan());
         assert!(s.kurtosis.is_nan());
+    }
+
+    #[test]
+    fn test_fractional_constant_column_has_no_rounding_spread() {
+        // `sum() / n` rounds three copies of `0.1` to `0.10000000000000002`,
+        // which used to leave a non-zero variance and a skew of -1 (#497).
+        for n in [2, 3, 5] {
+            let vals = vec![0.1_f64; n];
+            let r = report(&df(vec![col("k", &vals)]));
+            let s = column(&r, "k").statistics.as_ref().unwrap();
+            assert_eq!(s.mean, 0.1, "n={n}");
+            assert_eq!(s.std, 0.0, "n={n}");
+            assert!(s.skew.is_nan(), "n={n}");
+            assert!(s.kurtosis.is_nan(), "n={n}");
+        }
     }
 
     #[test]
